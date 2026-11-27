@@ -18,6 +18,7 @@ const widgetMappings = {
   customapi: dynamic(() => import("components/widgets/customapi/customapi")),
   news: dynamic(() => import("components/widgets/news/news")),
   bilibili_music: dynamic(() => import("components/widgets/bilibili_music/bilibili_music")),
+  songloft_music: dynamic(() => import("components/widgets/songloft_music/songloft_music")),
 };
 
 export default function Widget({ widget, style }) {

@@ -1,0 +1,340 @@
+import classNames from "classnames";
+import { useSyncExternalStore, useState } from "react";
+import {
+  FiChevronLeft,
+  FiChevronRight,
+  FiMusic,
+  FiRefreshCw,
+  FiSearch,
+  FiX,
+} from "react-icons/fi";
+import useSWR from "swr";
+
+import Container from "../widget/container";
+import Raw from "../widget/raw";
+
+// Songloft 音源面板：只搜索已导入 Songloft 曲库的歌曲，音频经同源 API 代理。
+// YouTube 由 yt-dlp 插件导入，中文平台由洛雪插件导入，本地歌曲正常扫描入库；
+// 首页不直接访问任何第三方站点，也不持有 Songloft 凭据。
+const SEARCH_API = "/api/widgets/songloft_music";
+const AUDIO_API = "/api/widgets/songloft_audio";
+const DEFAULT_REFRESH_MS = 10 * 60 * 1000;
+const MAX_QUERY_LENGTH = 60;
+const RECENT_KEY = "homepage.songloftRecent";
+const VOLUME_KEY = "homepage.songloftVolume";
+const MUTED_KEY = "homepage.songloftMuted";
+const EMPTY_RECENT = [];
+
+export function formatDuration(value) {
+  const seconds = Math.floor(Number(value));
+  if (!Number.isFinite(seconds) || seconds <= 0) return "--:--";
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  const rest = seconds % 60;
+  const pad = (n) => String(n).padStart(2, "0");
+  return hours > 0 ? `${hours}:${pad(minutes)}:${pad(rest)}` : `${minutes}:${pad(rest)}`;
+}
+
+function formatUpdateTime(value) {
+  if (!value) return "";
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return "";
+  return `${String(parsed.getHours()).padStart(2, "0")}:${String(parsed.getMinutes()).padStart(2, "0")}`;
+}
+
+const listeners = new Set();
+let cachedRaw;
+let cachedRecent = EMPTY_RECENT;
+
+function subscribe(callback) {
+  listeners.add(callback);
+  return () => listeners.delete(callback);
+}
+
+function getSnapshot() {
+  try {
+    const raw = window.localStorage.getItem(RECENT_KEY);
+    if (raw === cachedRaw) return cachedRecent;
+    cachedRaw = raw;
+    const parsed = JSON.parse(raw || "[]");
+    cachedRecent = Array.isArray(parsed)
+      ? parsed.filter((entry) => typeof entry === "string" && entry.trim()).slice(0, 6)
+      : EMPTY_RECENT;
+  } catch {
+    cachedRaw = undefined;
+    cachedRecent = EMPTY_RECENT;
+  }
+  return cachedRecent;
+}
+
+function getServerSnapshot() {
+  return EMPTY_RECENT;
+}
+
+function saveRecent(query) {
+  try {
+    const next = [query, ...getSnapshot().filter((entry) => entry !== query)].slice(0, 6);
+    window.localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+    cachedRaw = undefined;
+    listeners.forEach((callback) => callback());
+  } catch {
+    // 隐私模式下 localStorage 不可用时，搜索仍可正常使用
+  }
+}
+
+function readAudioPrefs() {
+  try {
+    const raw = window.localStorage.getItem(VOLUME_KEY);
+    const parsed = raw === null ? 1 : Number(raw);
+    return {
+      volume: Number.isFinite(parsed) ? Math.min(1, Math.max(0, parsed)) : 1,
+      muted: window.localStorage.getItem(MUTED_KEY) === "1",
+    };
+  } catch {
+    return { volume: 1, muted: false };
+  }
+}
+
+function saveAudioPrefs(element) {
+  try {
+    window.localStorage.setItem(VOLUME_KEY, String(element.volume));
+    window.localStorage.setItem(MUTED_KEY, element.muted ? "1" : "0");
+  } catch {
+    // 隐私模式下不记忆，本次会话内仍可调节
+  }
+}
+
+function lockAudioVolume(element) {
+  if (!element) return;
+  const prefs = readAudioPrefs();
+  element.volume = prefs.volume;
+  element.muted = prefs.muted;
+}
+
+export default function SongloftMusic({ options }) {
+  const { index, label = "Songloft 音乐", limit = 10, refreshInterval = DEFAULT_REFRESH_MS } = options;
+  const refreshMs = Math.max(60000, Number(refreshInterval) || DEFAULT_REFRESH_MS);
+  const maxItems = Math.min(20, Math.max(1, Number(limit) || 10));
+
+  const [draft, setDraft] = useState("");
+  const [query, setQuery] = useState("");
+  const [currentId, setCurrentId] = useState(null);
+  const [stopped, setStopped] = useState(false);
+  const [audioError, setAudioError] = useState(false);
+  const recent = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+
+  const searchKey = query
+    ? `${SEARCH_API}?${new URLSearchParams({
+        index: String(index ?? 0),
+        q: query,
+        limit: String(maxItems),
+        refreshInterval: String(refreshMs),
+      })}`
+    : null;
+  const search = useSWR(searchKey, { revalidateOnFocus: false, revalidateOnReconnect: false });
+
+  const songs = Array.isArray(search.data?.items) ? search.data.items : [];
+  const visibleSongs = songs.slice(0, maxItems);
+  const currentIndex = visibleSongs.findIndex((item) => String(item.id) === String(currentId));
+  const current = !stopped && currentIndex >= 0 ? visibleSongs[currentIndex] : null;
+
+  const resetPlayback = () => {
+    setCurrentId(null);
+    setStopped(false);
+    setAudioError(false);
+  };
+
+  const runSearch = (text) => {
+    const cleaned = String(text ?? "")
+      .trim()
+      .replace(/\s+/g, " ")
+      .slice(0, MAX_QUERY_LENGTH);
+    if (!cleaned) return;
+    setDraft(cleaned);
+    setQuery(cleaned);
+    resetPlayback();
+    saveRecent(cleaned);
+  };
+
+  const submit = (event) => {
+    event.preventDefault();
+    runSearch(draft);
+  };
+
+  const playSong = (id) => {
+    setCurrentId(String(id));
+    setStopped(false);
+    setAudioError(false);
+  };
+
+  const shift = (delta) => {
+    if (!visibleSongs.length || currentIndex < 0) return;
+    const next = (currentIndex + delta + visibleSongs.length) % visibleSongs.length;
+    playSong(visibleSongs[next].id);
+  };
+
+  const refresh = () => {
+    if (!searchKey) return;
+    search.mutate(fetch(`${searchKey}&force=1`).then((response) => response.json()), { revalidate: false });
+  };
+
+  let emptyText = "";
+  if (!query) emptyText = "搜索 Songloft 曲库；YouTube 需先在 yt-dlp 插件导入链接";
+  else if (search.data?.configured === false || search.data?.error) {
+    emptyText = search.data.error || "Songloft 未配置";
+  } else if (search.error) emptyText = "搜索暂不可用，稍后重试";
+  else if (search.isValidating && !visibleSongs.length) emptyText = "正在搜索 Songloft 曲库…";
+  else if (!visibleSongs.length) emptyText = "没有找到相关歌曲，换个关键词试试";
+
+  return (
+    <Container options={options} additionalClassNames="information-widget-bilibili_music">
+      <Raw>
+        <div className="bili-widget w-full">
+          <div className="bili-toolbar">
+            <FiSearch className="bili-toolbar-icon w-4 h-4" aria-hidden="true" />
+            <span className="bili-label">{label}</span>
+            {query && search.data?.updatedAt && (
+              <span className="bili-item-meta">更新于 {formatUpdateTime(search.data.updatedAt)}</span>
+            )}
+            <button
+              type="button"
+              onClick={refresh}
+              disabled={!query}
+              title="刷新"
+              aria-label="刷新"
+              className="bili-refresh"
+            >
+              <FiRefreshCw className={classNames("w-3.5 h-3.5", search.isValidating && "animate-spin")} />
+            </button>
+          </div>
+
+          <form className="bili-search-form" onSubmit={submit} role="search">
+            <input
+              className="bili-search-input"
+              type="search"
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              placeholder="搜索本地 / 洛雪 / YouTube 已导入歌曲…"
+              aria-label="搜索歌曲"
+              maxLength={MAX_QUERY_LENGTH}
+            />
+            <button type="submit" className="bili-search-btn" aria-label="搜索歌曲" title="搜索">
+              <FiSearch className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </form>
+
+          {!query && recent.length > 0 && (
+            <div className="bili-recent">
+              <span className="bili-recent-label">最近搜索</span>
+              {recent.map((entry) => (
+                <button key={entry} type="button" onClick={() => runSearch(entry)} title={`搜索 ${entry}`}>
+                  {entry}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {!query && (
+            <div className="bili-suggest">
+              <span>试试：</span>
+              {["周杰伦", "Lo-Fi", "纯音乐", "白噪音"].map((entry) => (
+                <button key={entry} type="button" onClick={() => runSearch(entry)} title={`搜索 ${entry}`}>
+                  {entry}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {current && (
+            <div className="bili-player bili-audio-player">
+              <div className="bili-player-bar">
+                <button
+                  type="button"
+                  className="bili-back"
+                  onClick={() => setStopped(true)}
+                  aria-label="停止播放"
+                  title="停止播放"
+                >
+                  <FiX className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>停止</span>
+                </button>
+                <span className="bili-now-title" title={current.title}>
+                  {current.title}
+                </span>
+              </div>
+
+              <div className="bili-audio-body">
+                <span className="bili-audio-art" aria-hidden="true">
+                  <FiMusic className="w-6 h-6" />
+                </span>
+                <span className="bili-audio-info">
+                  <span className="bili-audio-title">{current.title}</span>
+                  <span className="bili-item-meta">
+                    {current.artist} · {current.album} · {formatDuration(current.duration)} · 仅音频播放
+                  </span>
+                </span>
+              </div>
+
+              <audio
+                key={current.id}
+                ref={lockAudioVolume}
+                className="bili-audio-el"
+                src={`${AUDIO_API}?id=${encodeURIComponent(current.id)}`}
+                controls
+                autoPlay
+                preload="metadata"
+                onPlay={(event) => lockAudioVolume(event.currentTarget)}
+                onVolumeChange={(event) => saveAudioPrefs(event.currentTarget)}
+                onEnded={() => shift(1)}
+                onError={() => setAudioError(true)}
+              >
+                <track kind="captions" />
+              </audio>
+
+              {audioError && <div className="bili-audio-error">音频加载失败：请检查 Songloft 播放权限与音源直链</div>}
+
+              <div className="bili-player-controls">
+                <button type="button" onClick={() => shift(-1)} aria-label="上一个" title="上一个">
+                  <FiChevronLeft className="w-4 h-4" aria-hidden="true" />
+                </button>
+                <span className="bili-item-meta">
+                  {currentIndex + 1} / {visibleSongs.length} · {current.artist}
+                </span>
+                <button type="button" onClick={() => shift(1)} aria-label="下一个" title="下一个">
+                  <FiChevronRight className="w-4 h-4" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          <ul className={classNames("bili-list", current && "bili-list-scrollable")}>
+            {emptyText && (
+              <li className={classNames("bili-empty", !query && "bili-empty-start")}>{emptyText}</li>
+            )}
+            {visibleSongs.map((item) => (
+              <li
+                key={item.id}
+                className={classNames("bili-list-item", current && current.id === item.id && "bili-list-item-playing")}
+              >
+                <button
+                  type="button"
+                  className="bili-play-btn"
+                  onClick={() => playSong(item.id)}
+                  aria-label={`播放 ${item.title}`}
+                  aria-current={current && current.id === item.id ? "true" : undefined}
+                  title={`${item.title} · ${item.artist} · ${item.album}`}
+                >
+                  <span className="bili-rank">{item.rank}</span>
+                  <span className="bili-item-title">{item.title}</span>
+                  <span className="bili-item-meta">
+                    {item.artist} · {formatDuration(item.duration)}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </Raw>
+    </Container>
+  );
+}

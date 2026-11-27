@@ -49,3 +49,12 @@
     # 转发（B站 CDN 强制校验 Referer，浏览器无法直连）。
     # 上游地址与 CDN 域名白名单写死在镜像代码里，不可配置，避免 SSRF。
     # 注：key 沿用 bilibili_music 是历史命名，实际功能已不是音乐区排行榜。
+
+# Songloft 多源音乐部件（可选）：先在 NAS 部署 Songloft + Subsonic 插件，
+# 并在 homepage compose 配置 HOMEPAGE_SONGLOFT_URL / USER / PASSWORD。
+# YouTube 由 yt-dlp 插件导入曲库，中文/Freemusic 类音源由洛雪插件导入曲库。
+# 取消下面 5 行注释即可加入；凭据只放服务端环境变量，不要写进 widgets.yaml。
+# - songloft_music:
+#     label: Songloft 音乐
+#     limit: 10
+#     refreshInterval: 600000
