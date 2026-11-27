@@ -28,45 +28,136 @@ export function songContentType(id) {
   return songMetaCache.get(String(id ?? ""))?.contentType || "";
 }
 
+// 地址解析只取协议+主机+路径前缀；路径前缀用于反向代理子目录（如 /songloft）。
+function parseEndpointUrl(rawValue, envName, errors, required) {
+  const raw = String(rawValue ?? "").trim();
+  if (!raw) {
+    if (required) errors.push(`缺少 ${envName}`);
+    return null;
+  }
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    errors.push(`${envName} 不是合法 URL`);
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    errors.push(`${envName} 只支持 http/https`);
+    return null;
+  }
+  if (parsed.username || parsed.password) {
+    errors.push(`${envName} 不得内嵌用户名或密码`);
+    return null;
+  }
+  if (parsed.search || parsed.hash) {
+    errors.push(`${envName} 不得带查询串或片段`);
+    return null;
+  }
+  return {
+    baseUrl: `${parsed.protocol}//${parsed.host}`,
+    basePath: parsed.pathname.replace(/\/+$/, ""),
+  };
+}
+
+function normalizeSubsonicPath(rawValue, envName, errors) {
+  const raw = String(rawValue ?? DEFAULT_SUBSONIC_PATH).trim();
+  const path = (raw || DEFAULT_SUBSONIC_PATH).replace(/\/+$/, "");
+  if (!path.startsWith("/") || path.includes("?") || path.includes("#")) {
+    errors.push(`${envName} 必须是以 / 开头的纯路径`);
+    return DEFAULT_SUBSONIC_PATH;
+  }
+  return path;
+}
+
+// URL 路径前缀与 Subsonic 路径拼接；若后者已含前缀则不重复。
+function joinPrefix(basePath, subsonicPath) {
+  if (!basePath || basePath === "/") return subsonicPath;
+  if (subsonicPath === basePath || subsonicPath.startsWith(`${basePath}/`)) return subsonicPath;
+  return `${basePath}${subsonicPath}`;
+}
+
 export function songloftConfig() {
   const errors = [];
-  const rawBase = String(process.env.HOMEPAGE_SONGLOFT_URL ?? "").trim();
+  // 主地址（本地 / 同机 NAS）必填；远程地址可选，用于 Songloft 在另一台 NAS 的场景。
+  const primaryUrl = parseEndpointUrl(process.env.HOMEPAGE_SONGLOFT_URL, "HOMEPAGE_SONGLOFT_URL", errors, true);
+  const remoteUrl = parseEndpointUrl(process.env.HOMEPAGE_SONGLOFT_URL_REMOTE, "HOMEPAGE_SONGLOFT_URL_REMOTE", errors, false);
+
   const username = String(process.env.HOMEPAGE_SONGLOFT_USER ?? "").trim();
   const password = String(process.env.HOMEPAGE_SONGLOFT_PASSWORD ?? "");
-
-  if (!rawBase) errors.push("缺少 HOMEPAGE_SONGLOFT_URL");
   if (!username) errors.push("缺少 HOMEPAGE_SONGLOFT_USER");
   if (!password) errors.push("缺少 HOMEPAGE_SONGLOFT_PASSWORD");
 
-  let baseUrl = "";
-  if (rawBase) {
-    try {
-      const parsed = new URL(rawBase);
-      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-        errors.push("HOMEPAGE_SONGLOFT_URL 只支持 http/https");
-      }
-      if (parsed.username || parsed.password) {
-        errors.push("HOMEPAGE_SONGLOFT_URL 不得内嵌用户名或密码");
-      }
-      if (parsed.search || parsed.hash) {
-        errors.push("HOMEPAGE_SONGLOFT_URL 不得带查询串或片段");
-      }
-      if (parsed.pathname !== "/" && parsed.pathname !== "") {
-        errors.push("HOMEPAGE_SONGLOFT_URL 只填根地址，子路径请写进 HOMEPAGE_SONGLOFT_SUBSONIC_PATH");
-      }
-      baseUrl = `${parsed.protocol}//${parsed.host}`;
-    } catch {
-      errors.push("HOMEPAGE_SONGLOFT_URL 不是合法 URL");
-    }
+  const primaryPath = normalizeSubsonicPath(
+    process.env.HOMEPAGE_SONGLOFT_SUBSONIC_PATH,
+    "HOMEPAGE_SONGLOFT_SUBSONIC_PATH",
+    errors,
+  );
+  const remotePathRaw = process.env.HOMEPAGE_SONGLOFT_SUBSONIC_PATH_REMOTE;
+  const remotePath =
+    remotePathRaw === undefined || String(remotePathRaw).trim() === ""
+      ? primaryPath
+      : normalizeSubsonicPath(remotePathRaw, "HOMEPAGE_SONGLOFT_SUBSONIC_PATH_REMOTE", errors);
+
+  // 远程实例若与本地是不同账号，可用 *_REMOTE 覆盖；留空则复用主凭据。
+  const remoteUserRaw = process.env.HOMEPAGE_SONGLOFT_USER_REMOTE;
+  const remotePassRaw = process.env.HOMEPAGE_SONGLOFT_PASSWORD_REMOTE;
+  const remoteUser =
+    remoteUserRaw === undefined || String(remoteUserRaw).trim() === ""
+      ? username
+      : String(remoteUserRaw).trim();
+  const remotePass = remotePassRaw === undefined || String(remotePassRaw) === "" ? password : String(remotePassRaw);
+
+  const endpoints = [];
+  if (primaryUrl) {
+    endpoints.push({
+      key: "home",
+      label: "家",
+      baseUrl: primaryUrl.baseUrl,
+      pathPrefix: joinPrefix(primaryUrl.basePath, primaryPath),
+      username,
+      password,
+    });
+  }
+  if (remoteUrl) {
+    endpoints.push({
+      key: "office",
+      label: "公司",
+      baseUrl: remoteUrl.baseUrl,
+      pathPrefix: joinPrefix(remoteUrl.basePath, remotePath),
+      username: remoteUser,
+      password: remotePass,
+    });
   }
 
-  const rawPath = String(process.env.HOMEPAGE_SONGLOFT_SUBSONIC_PATH ?? DEFAULT_SUBSONIC_PATH).trim();
-  const pathPrefix = rawPath.replace(/\/+$/, "");
-  if (!pathPrefix.startsWith("/") || pathPrefix.includes("?") || pathPrefix.includes("#")) {
-    errors.push("HOMEPAGE_SONGLOFT_SUBSONIC_PATH 必须是以 / 开头的纯路径");
-  }
+  const first = endpoints[0] ?? {};
+  return {
+    ok: errors.length === 0 && endpoints.length > 0,
+    errors,
+    endpoints,
+    // 兼容旧的直接调用方式：顶层暴露主端点字段。
+    baseUrl: first.baseUrl ?? "",
+    pathPrefix: first.pathPrefix ?? primaryPath,
+    username,
+    password,
+  };
+}
 
-  return { ok: errors.length === 0, errors, baseUrl, pathPrefix, username, password };
+// 前端「家 / 公司」开关传 home/office；兼容旧值 local/remote。
+// 未识别或缺失时统一回落到 home（家里 NAS 那份 homepage 的默认音源）。
+export function normalizeEndpointKey(value) {
+  const raw = Array.isArray(value) ? value[0] : value;
+  const key = String(raw ?? "").trim().toLowerCase();
+  if (key === "office" || key === "remote" || key === "company") return "office";
+  return "home";
+}
+
+// 按用户选择锁定单一端点：不再自动遍历回退。
+// 返回 { key, endpoint }；选中端点未配置时 endpoint 为 null，由调用方给出明确提示。
+export function selectEndpoint(config, requested) {
+  const key = normalizeEndpointKey(requested);
+  const endpoint = config.endpoints.find((item) => item.key === key) ?? null;
+  return { key, endpoint };
 }
 
 export function subsonicAuthParams(password) {

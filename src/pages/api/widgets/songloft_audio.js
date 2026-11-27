@@ -3,7 +3,12 @@ import { Readable } from "node:stream";
 import { withAuth } from "utils/auth";
 import createLogger from "utils/logger";
 import { withPublicWidgetGuard } from "utils/rate-limit";
-import { songContentType, songloftConfig, subsonicRequestUrl } from "utils/songloft/subsonic";
+import {
+  selectEndpoint,
+  songContentType,
+  songloftConfig,
+  subsonicRequestUrl,
+} from "utils/songloft/subsonic";
 
 const logger = createLogger("songloft_audio");
 const FETCH_TIMEOUT_MS = 10000;
@@ -31,23 +36,35 @@ async function handler(req, res) {
   const config = songloftConfig();
   if (!config.ok) return res.status(503).json({ error: "Songloft 未配置" });
 
+  // 按前端「家 / 公司」选择锁定单一端点，不在中途换源。
+  const { key, endpoint } = selectEndpoint(config, req.query?.endpoint);
+  if (!endpoint) {
+    return res.status(503).json({
+      error: key === "office"
+        ? "未配置公司 NAS 的 Songloft 地址（HOMEPAGE_SONGLOFT_URL_REMOTE）"
+        : "未配置家里 NAS 的 Songloft 地址",
+    });
+  }
+
   const range = typeof req.headers?.range === "string" ? req.headers.range : undefined;
   let upstream;
   try {
-    const url = subsonicRequestUrl(config, "stream", { id });
-    upstream = await fetch(url, {
+    const url = subsonicRequestUrl(endpoint, "stream", { id });
+    const candidate = await fetch(url, {
       headers: range ? { Range: range } : {},
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     });
+    if (candidate.ok && candidate.body) {
+      upstream = candidate;
+    } else {
+      candidate.body?.cancel();
+      logger.error("Songloft 音频源不可用（%s）: HTTP %s", endpoint.label, candidate.status);
+    }
   } catch (error) {
-    logger.error("Songloft 音频连接失败: %s", error?.message ?? String(error));
-    return res.status(502).json({ error: "音频源暂不可用" });
+    logger.error("Songloft 音频连接失败（%s）: %s", endpoint.label, error?.message ?? String(error));
   }
 
-  if (!upstream.ok || !upstream.body) {
-    upstream.body?.cancel();
-    return res.status(502).json({ error: "音频源暂不可用" });
-  }
+  if (!upstream) return res.status(502).json({ error: `${endpoint.label} 音频源暂不可用` });
 
   res.statusCode = upstream.status;
   const contentType =

@@ -23,6 +23,7 @@ const MAX_QUERY_LENGTH = 60;
 const RECENT_KEY = "homepage.songloftRecent";
 const VOLUME_KEY = "homepage.songloftVolume";
 const MUTED_KEY = "homepage.songloftMuted";
+const ENDPOINT_KEY = "homepage.songloftEndpoint";
 const EMPTY_RECENT = [];
 
 export function formatDuration(value) {
@@ -82,6 +83,48 @@ function saveRecent(query) {
   }
 }
 
+// 「家 / 公司」音源选择：存 localStorage，跨刷新记忆。home=家里 NAS，office=公司 NAS。
+const endpointListeners = new Set();
+let cachedEndpointRaw;
+let cachedEndpoint = "home";
+
+function subscribeEndpoint(callback) {
+  endpointListeners.add(callback);
+  return () => endpointListeners.delete(callback);
+}
+
+function getEndpointSnapshot() {
+  try {
+    const raw = window.localStorage.getItem(ENDPOINT_KEY);
+    if (raw === cachedEndpointRaw) return cachedEndpoint;
+    cachedEndpointRaw = raw;
+    cachedEndpoint = raw === "office" ? "office" : "home";
+  } catch {
+    cachedEndpointRaw = undefined;
+    cachedEndpoint = "home";
+  }
+  return cachedEndpoint;
+}
+
+function getEndpointServerSnapshot() {
+  return "home";
+}
+
+function saveEndpoint(key) {
+  const next = key === "office" ? "office" : "home";
+  if (cachedEndpoint === next && cachedEndpointRaw === next) return;
+  try {
+    window.localStorage.setItem(ENDPOINT_KEY, next);
+    cachedEndpointRaw = next;
+    cachedEndpoint = next;
+    endpointListeners.forEach((callback) => callback());
+  } catch {
+    // 隐私模式下本次会话内仍用内存值
+    cachedEndpoint = next;
+    endpointListeners.forEach((callback) => callback());
+  }
+}
+
 function readAudioPrefs() {
   try {
     const raw = window.localStorage.getItem(VOLUME_KEY);
@@ -122,6 +165,7 @@ export default function SongloftMusic({ options }) {
   const [stopped, setStopped] = useState(false);
   const [audioError, setAudioError] = useState(false);
   const recent = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+  const endpoint = useSyncExternalStore(subscribeEndpoint, getEndpointSnapshot, getEndpointServerSnapshot);
 
   const searchKey = query
     ? `${SEARCH_API}?${new URLSearchParams({
@@ -129,6 +173,7 @@ export default function SongloftMusic({ options }) {
         q: query,
         limit: String(maxItems),
         refreshInterval: String(refreshMs),
+        endpoint,
       })}`
     : null;
   const search = useSWR(searchKey, { revalidateOnFocus: false, revalidateOnReconnect: false });
@@ -167,6 +212,13 @@ export default function SongloftMusic({ options }) {
     setAudioError(false);
   };
 
+  // 切换音源 NAS：记住选择、停止当前播放并清掉当前结果，SWR 会按新 endpoint 重新搜索。
+  const switchEndpoint = (next) => {
+    if (next === endpoint) return;
+    saveEndpoint(next);
+    resetPlayback();
+  };
+
   const shift = (delta) => {
     if (!visibleSongs.length || currentIndex < 0) return;
     const next = (currentIndex + delta + visibleSongs.length) % visibleSongs.length;
@@ -178,8 +230,9 @@ export default function SongloftMusic({ options }) {
     search.mutate(fetch(`${searchKey}&force=1`).then((response) => response.json()), { revalidate: false });
   };
 
+  const endpointName = endpoint === "office" ? "公司 NAS" : "家里 NAS";
   let emptyText = "";
-  if (!query) emptyText = "搜索 Songloft 曲库；YouTube 需先在 yt-dlp 插件导入链接";
+  if (!query) emptyText = `当前音源：${endpointName} · 搜索曲库（YouTube 需先在 yt-dlp 插件导入）`;
   else if (search.data?.configured === false || search.data?.error) {
     emptyText = search.data.error || "Songloft 未配置";
   } else if (search.error) emptyText = "搜索暂不可用，稍后重试";
@@ -193,6 +246,32 @@ export default function SongloftMusic({ options }) {
           <div className="bili-toolbar">
             <FiSearch className="bili-toolbar-icon w-4 h-4" aria-hidden="true" />
             <span className="bili-label">{label}</span>
+            <div className="inline-flex items-center rounded-full border border-violet-400/30 bg-violet-500/10 p-0.5" role="group" aria-label="选择音源 NAS">
+              <button
+                type="button"
+                onClick={() => switchEndpoint("home")}
+                aria-pressed={endpoint === "home"}
+                title="使用家里 NAS 的 Songloft 曲库"
+                className={classNames(
+                  "rounded-full px-2 py-0.5 text-[0.66rem] leading-none transition-colors",
+                  endpoint === "home" ? "bg-violet-600 text-white" : "text-violet-200/70 hover:text-white",
+                )}
+              >
+                家
+              </button>
+              <button
+                type="button"
+                onClick={() => switchEndpoint("office")}
+                aria-pressed={endpoint === "office"}
+                title="使用公司 NAS 的 Songloft 曲库"
+                className={classNames(
+                  "rounded-full px-2 py-0.5 text-[0.66rem] leading-none transition-colors",
+                  endpoint === "office" ? "bg-violet-600 text-white" : "text-violet-200/70 hover:text-white",
+                )}
+              >
+                公司
+              </button>
+            </div>
             {query && search.data?.updatedAt && (
               <span className="bili-item-meta">更新于 {formatUpdateTime(search.data.updatedAt)}</span>
             )}
@@ -279,7 +358,7 @@ export default function SongloftMusic({ options }) {
                 key={current.id}
                 ref={lockAudioVolume}
                 className="bili-audio-el"
-                src={`${AUDIO_API}?id=${encodeURIComponent(current.id)}`}
+                src={`${AUDIO_API}?id=${encodeURIComponent(current.id)}&endpoint=${endpoint}`}
                 controls
                 autoPlay
                 preload="metadata"
