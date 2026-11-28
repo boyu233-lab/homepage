@@ -35,7 +35,13 @@
 - 回滚：image 改回显式 `:v1.3.0` + 重建；`widgets.yaml` 里 `songloft_music` 段留着也只显示「未配置」提示，不破坏首页。
 - `latest` 已前移到 v1.4.0；生产 compose 应始终写显式版本 tag，避免被动升级。
 
-> 镜像发布坐标与 digest 核验结果在推送后回填。
+### 发布坐标（2026-11-28 实测）
+
+- tag `v1.4.0` = 定版 commit `3e9bd98`（功能 `9d59847`），annotated tag 已推 GitHub；分支 `feat/songloft-audio` 已推远端。
+- 镜像 `boyu233/homepage-bookmark-manager:v1.4.0` = `:sha-3e9bd98` = `:latest`，Registry API 核验三者 digest 均为 `sha256:12a3d9e47651694076b36ea4af6fa046852f70bdc68e6d0507a5f34e12f1a371`；linux/amd64 约 378MB。
+- 离线 tar `homepage-image-v1.4.0.tar`（81MB）sha256 `7335f697355e6191c75c8682500b85a54dde15379ba6a80d0afe0934941c5d9b`，供无代理 NAS 离线导入。
+- `:v1.3.0` digest `sha256:72cbd218081d…3854d` 未动，回滚路径完好。
+- **验证**：全量 Vitest **596 文件 / 2196 用例全通过**（0 失败）；ESLint 全项目 rc=0（0 错误）；Docker 构建内联 `NEXT_PUBLIC_VERSION=v1.4.0`、产物路由含两个 songloft API；容器冒烟 **7/7**（首页 200 / healthcheck up / music 未配置中性态 200 / audio 非法 id 400 / audio 未配置 503 / 空查询 200 / office 端点回传正确）；P0 门禁 emoji 0、真实内网地址 0。
 
 ## v1.3.0 — 2026-11-14
 
