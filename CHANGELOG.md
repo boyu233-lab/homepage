@@ -5,6 +5,38 @@
 
 ---
 
+## v1.4.0 — 2026-11-28
+
+**定位**：Songloft 双 NAS 音源接入（家 / 公司手动切换）。homepage 仍单实例部署在家里 NAS（公司通过公网访问它），新增可选音乐部件 `songloft_music`，通过 Songloft 官方 Subsonic 插件做只读曲库搜索 + 同源音频代理。YouTube / 洛雪 / Freemusic 由 Songloft 侧插件导入曲库，homepage 不跑 yt-dlp、不直连第三方站、不持有凭据。**默认零行为变更**：`widgets.yaml` 里该段默认注释，不配 env 时首页与 v1.3.0 完全一致。
+
+### 变更
+
+| 项目 | 说明 |
+|---|---|
+| 新部件 `songloft_music` | 搜索框 / 结果列表 / 纯音频播放器（Range/206 透传、音量与最近搜索记忆）；`widget.jsx` 注册新类型 |
+| 双端点配置 | `subsonic.js` 支持 `home`（家里 NAS 主地址）与 `office`（公司 NAS 远程地址）两套独立地址、凭据与 Subsonic 路径前缀 |
+| 「家 / 公司」切换开关 | 部件工具栏手动切换，选择存 localStorage 跨刷新记忆；搜索与音频请求带 `endpoint` 参数，缓存按端点隔离 |
+| 不自动故障转移 | 按用户选择锁定单一端点；选中端点不可达只给明确提示，不偷偷切到另一台 NAS |
+| 两份配置模板同步 | `src/skeleton/widgets.yaml` 与 `deploy/config-template/widgets.yaml` 追加默认注释示例（sha256 一致 `e273f4f4…`） |
+
+### 新增环境变量（不配则用默认，仅家里端点生效）
+
+| 变量 | 必填 | 作用 |
+|---|---|---|
+| `HOMEPAGE_SONGLOFT_URL` / `USER` / `PASSWORD` | 是（启用部件时） | 家里 NAS 的 Songloft 根地址与 Subsonic 服务端模式账号；密码仅用于 token/salt 签名，不明文入 URL |
+| `HOMEPAGE_SONGLOFT_URL_REMOTE` | 用「公司」开关时必填 | 公司 NAS 地址，**必须是家里 NAS 能连通的公网/DDNS/反代地址**；填公司内网 IP 连不上 |
+| `HOMEPAGE_SONGLOFT_USER_REMOTE` / `PASSWORD_REMOTE` | 否 | 公司侧账号与家里不同才填；留空复用家里凭据 |
+| `HOMEPAGE_SONGLOFT_SUBSONIC_PATH` / `_REMOTE` | 否 | 默认 `/api/v1/jsplugin/subsonic/rest`；反代子路径下才改，两端可不同 |
+
+### 升级 / 回滚
+
+- **必须换镜像**（改的是 `src/` 组件与 API，非纯配置）；不可给旧镜像改标签冒充（`NEXT_PUBLIC_VERSION` 构建期内联）。
+- 升级：换 `:v1.4.0` 镜像 + `--force-recreate`；配置目录零覆盖（新增部件在 `widgets.yaml` 里按需取消注释即可）。
+- 回滚：image 改回显式 `:v1.3.0` + 重建；`widgets.yaml` 里 `songloft_music` 段留着也只显示「未配置」提示，不破坏首页。
+- `latest` 已前移到 v1.4.0；生产 compose 应始终写显式版本 tag，避免被动升级。
+
+> 镜像发布坐标与 digest 核验结果在推送后回填。
+
 ## v1.3.0 — 2026-11-14
 
 **定位**：前沿能力增量（S1–S5）。在 v1.2.0 配置热更新的基础上，补齐 MCP 双协议代际兼容、浏览器原生 API 渐进增强、本地命令面板、情境 profiles、统一数据信封与失败降级。**全部是「默认不改变现有行为」的增量**：不配置时首页观感与 v1.2.0 一致；没有引入数据库、后台进程、多用户、实时推送或新框架，YAML 文件仍然是唯一数据源。
