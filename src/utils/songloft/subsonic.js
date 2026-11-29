@@ -114,6 +114,8 @@ export function songloftConfig() {
       key: "home",
       label: "家",
       baseUrl: primaryUrl.baseUrl,
+      // rootPath 是反代子目录前缀（如 /songloft），在线音源 API 直接挂在它下面。
+      rootPath: primaryUrl.basePath,
       pathPrefix: joinPrefix(primaryUrl.basePath, primaryPath),
       username,
       password,
@@ -124,6 +126,7 @@ export function songloftConfig() {
       key: "office",
       label: "公司",
       baseUrl: remoteUrl.baseUrl,
+      rootPath: remoteUrl.basePath,
       pathPrefix: joinPrefix(remoteUrl.basePath, remotePath),
       username: remoteUser,
       password: remotePass,

@@ -9,20 +9,41 @@ import {
   songloftConfig,
   subsonicRequestUrl,
 } from "utils/songloft/subsonic";
+import { getStoredSong, resolveOnlineUrl } from "utils/songloft/online";
 
 const logger = createLogger("songloft_audio");
 const FETCH_TIMEOUT_MS = 10000;
 
+// id 两种形态：纯数字=本地曲库 Subsonic id；24 位 hex=在线音源 opaque id（服务端签发）。
 function parseSongId(value) {
   const raw = Array.isArray(value) ? value[0] : value;
-  if (typeof raw !== "string" || !/^\d{1,20}$/.test(raw.trim())) return null;
-  const id = Number(raw.trim());
-  return Number.isSafeInteger(id) && id > 0 ? String(id) : null;
+  if (typeof raw !== "string") return null;
+  const id = raw.trim();
+  if (/^\d{1,20}$/.test(id)) {
+    const number = Number(id);
+    return Number.isSafeInteger(number) && number > 0 ? id : null;
+  }
+  if (/^[a-f0-9]{24}$/.test(id)) return id;
+  return null;
 }
 
 function usableContentType(value) {
   const type = String(value ?? "").toLowerCase();
   return type.startsWith("audio/") ? type : "";
+}
+
+// 少数在线 CDN 会校验 Referer；按域名给出常见值，其余不发送（多数直链无需 Referer）。
+function refererFor(url) {
+  try {
+    const host = new URL(url).hostname;
+    if (host.endsWith("kuwo.cn")) return "https://www.kuwo.cn/";
+    if (host.endsWith("kugou.com")) return "https://www.kugou.com/";
+    if (host.endsWith("qq.com")) return "https://y.qq.com/";
+    if (host.endsWith("music.126.net") || host.endsWith("126.net")) return "https://music.163.com/";
+  } catch {
+    // 下游 fetch 会自行处理非法 URL；这里不抛错。
+  }
+  return "";
 }
 
 async function handler(req, res) {
@@ -46,12 +67,31 @@ async function handler(req, res) {
     });
   }
 
+  // 判断是本地曲库还是在线音源，分别解析出真实的音频 URL。
+  const isOnline = /^[a-f0-9]{24}$/.test(id);
+  let upstreamUrl;
+  if (isOnline) {
+    const stored = getStoredSong(id, key);
+    if (!stored) return res.status(400).json({ error: "invalid song id or expired" });
+    try {
+      upstreamUrl = await resolveOnlineUrl(endpoint, stored, { quality: req.query?.quality });
+    } catch (error) {
+      logger.error("在线音源解析失败（%s）: %s", endpoint.label, error?.message ?? String(error));
+    }
+    if (!upstreamUrl) return res.status(502).json({ error: `${endpoint.label} 在线音源直链不可用` });
+  } else {
+    upstreamUrl = subsonicRequestUrl(endpoint, "stream", { id });
+  }
+
   const range = typeof req.headers?.range === "string" ? req.headers.range : undefined;
+  const referer = refererFor(upstreamUrl);
+  const upstreamHeaders = {};
+  if (range) upstreamHeaders.Range = range;
+  if (referer) upstreamHeaders.Referer = referer;
   let upstream;
   try {
-    const url = subsonicRequestUrl(endpoint, "stream", { id });
-    const candidate = await fetch(url, {
-      headers: range ? { Range: range } : {},
+    const candidate = await fetch(upstreamUrl, {
+      headers: upstreamHeaders,
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     });
     if (candidate.ok && candidate.body) {

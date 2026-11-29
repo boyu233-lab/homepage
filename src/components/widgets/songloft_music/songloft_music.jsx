@@ -24,6 +24,7 @@ const RECENT_KEY = "homepage.songloftRecent";
 const VOLUME_KEY = "homepage.songloftVolume";
 const MUTED_KEY = "homepage.songloftMuted";
 const ENDPOINT_KEY = "homepage.songloftEndpoint";
+const MODE_KEY = "homepage.songloftMode";
 const EMPTY_RECENT = [];
 
 export function formatDuration(value) {
@@ -125,6 +126,46 @@ function saveEndpoint(key) {
   }
 }
 
+// 「在线音源 / 本地曲库」模式：默认在线，存 localStorage 记忆。
+const modeListeners = new Set();
+let cachedModeRaw;
+let cachedMode = "online";
+
+function subscribeMode(callback) {
+  modeListeners.add(callback);
+  return () => modeListeners.delete(callback);
+}
+
+function getModeSnapshot() {
+  try {
+    const raw = window.localStorage.getItem(MODE_KEY);
+    if (raw === cachedModeRaw) return cachedMode;
+    cachedModeRaw = raw;
+    cachedMode = raw === "local" ? "local" : "online";
+  } catch {
+    cachedModeRaw = undefined;
+    cachedMode = "online";
+  }
+  return cachedMode;
+}
+
+function getModeServerSnapshot() {
+  return "online";
+}
+
+function saveMode(next) {
+  const value = next === "local" ? "local" : "online";
+  if (cachedMode === value && cachedModeRaw === value) return;
+  try {
+    window.localStorage.setItem(MODE_KEY, value);
+    cachedModeRaw = value;
+  } catch {
+    cachedModeRaw = undefined;
+  }
+  cachedMode = value;
+  modeListeners.forEach((callback) => callback());
+}
+
 function readAudioPrefs() {
   try {
     const raw = window.localStorage.getItem(VOLUME_KEY);
@@ -166,6 +207,7 @@ export default function SongloftMusic({ options }) {
   const [audioError, setAudioError] = useState(false);
   const recent = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
   const endpoint = useSyncExternalStore(subscribeEndpoint, getEndpointSnapshot, getEndpointServerSnapshot);
+  const mode = useSyncExternalStore(subscribeMode, getModeSnapshot, getModeServerSnapshot);
 
   const searchKey = query
     ? `${SEARCH_API}?${new URLSearchParams({
@@ -174,6 +216,7 @@ export default function SongloftMusic({ options }) {
         limit: String(maxItems),
         refreshInterval: String(refreshMs),
         endpoint,
+        mode,
       })}`
     : null;
   const search = useSWR(searchKey, { revalidateOnFocus: false, revalidateOnReconnect: false });
@@ -219,6 +262,13 @@ export default function SongloftMusic({ options }) {
     resetPlayback();
   };
 
+  // 切换在线/本地模式：opaque id 与本地 id 不通用，必须停止播放再重搜。
+  const switchMode = (next) => {
+    if (next === mode) return;
+    saveMode(next);
+    resetPlayback();
+  };
+
   const shift = (delta) => {
     if (!visibleSongs.length || currentIndex < 0) return;
     const next = (currentIndex + delta + visibleSongs.length) % visibleSongs.length;
@@ -231,12 +281,13 @@ export default function SongloftMusic({ options }) {
   };
 
   const endpointName = endpoint === "office" ? "公司 NAS" : "家里 NAS";
+  const modeName = mode === "online" ? "在线音源" : "本地曲库";
   let emptyText = "";
-  if (!query) emptyText = `当前音源：${endpointName} · 搜索曲库（YouTube 需先在 yt-dlp 插件导入）`;
+  if (!query) emptyText = `当前：${endpointName} · ${modeName}，输入歌名搜索`;
   else if (search.data?.configured === false || search.data?.error) {
     emptyText = search.data.error || "Songloft 未配置";
   } else if (search.error) emptyText = "搜索暂不可用，稍后重试";
-  else if (search.isValidating && !visibleSongs.length) emptyText = "正在搜索 Songloft 曲库…";
+  else if (search.isValidating && !visibleSongs.length) emptyText = `正在搜索${modeName}…`;
   else if (!visibleSongs.length) emptyText = "没有找到相关歌曲，换个关键词试试";
 
   return (
@@ -251,7 +302,7 @@ export default function SongloftMusic({ options }) {
                 type="button"
                 onClick={() => switchEndpoint("home")}
                 aria-pressed={endpoint === "home"}
-                title="使用家里 NAS 的 Songloft 曲库"
+                title="使用家里 NAS 的 Songloft"
                 className={classNames(
                   "rounded-full px-2 py-0.5 text-[0.66rem] leading-none transition-colors",
                   endpoint === "home" ? "bg-violet-600 text-white" : "text-violet-200/70 hover:text-white",
@@ -263,13 +314,39 @@ export default function SongloftMusic({ options }) {
                 type="button"
                 onClick={() => switchEndpoint("office")}
                 aria-pressed={endpoint === "office"}
-                title="使用公司 NAS 的 Songloft 曲库"
+                title="使用公司 NAS 的 Songloft"
                 className={classNames(
                   "rounded-full px-2 py-0.5 text-[0.66rem] leading-none transition-colors",
                   endpoint === "office" ? "bg-violet-600 text-white" : "text-violet-200/70 hover:text-white",
                 )}
               >
                 公司
+              </button>
+            </div>
+            <div className="inline-flex items-center rounded-full border border-violet-400/30 bg-violet-500/10 p-0.5" role="group" aria-label="选择曲库模式">
+              <button
+                type="button"
+                onClick={() => switchMode("online")}
+                aria-pressed={mode === "online"}
+                title="在线音源：网易云/酷狗/酷我/QQ/咪咕，仅在线播放"
+                className={classNames(
+                  "rounded-full px-2 py-0.5 text-[0.66rem] leading-none transition-colors",
+                  mode === "online" ? "bg-violet-600 text-white" : "text-violet-200/70 hover:text-white",
+                )}
+              >
+                在线
+              </button>
+              <button
+                type="button"
+                onClick={() => switchMode("local")}
+                aria-pressed={mode === "local"}
+                title="本地曲库：已导入 Songloft 的歌曲"
+                className={classNames(
+                  "rounded-full px-2 py-0.5 text-[0.66rem] leading-none transition-colors",
+                  mode === "local" ? "bg-violet-600 text-white" : "text-violet-200/70 hover:text-white",
+                )}
+              >
+                本地
               </button>
             </div>
             {query && search.data?.updatedAt && (
@@ -293,7 +370,7 @@ export default function SongloftMusic({ options }) {
               type="search"
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
-              placeholder="搜索本地 / 洛雪 / YouTube 已导入歌曲…"
+              placeholder="搜索歌曲（在线音源 / 本地曲库）…"
               aria-label="搜索歌曲"
               maxLength={MAX_QUERY_LENGTH}
             />
