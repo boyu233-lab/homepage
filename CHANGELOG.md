@@ -20,11 +20,13 @@
 | 「歌曲 / 歌单」开关 | 组件工具栏新增视图切换（localStorage 记忆，默认歌曲）；歌单卡片点开展开曲目、连续播放、可返回歌单列表；歌单模式本地按钮自动切回歌曲视图 |
 | 测试 | 新增 18 例（工具聚合 / API 歌单模式 / 组件交互）；定向 **55/55**、ESLint **0** |
 
-### 发布坐标（待回填）
+### 发布坐标（2026-11-29）
 
-- git：功能 `6e1a253`。
-- 镜像 / tag / 离线 tar：定版后回填。
-- 回滚：image 改回显式 `:v1.4.1` 重建。
+- 镜像 `boyu233/homepage-bookmark-manager`：**`:v1.4.2` = `:sha-e93a1f3` = `:latest`**，三 tag digest 全部 `sha256:23933987609bfdeee95e6bbfa0f82e971d0b7775f6e122be98d4d535e4885263`（linux/amd64）。
+- git：tag `v1.4.2` → 定版 `e93a1f3`（功能 `6e1a253`）；分支 `feat/songloft-audio` 与 tag 均已推 GitHub。
+- 离线 tar：`homepage-image-v1.4.2.tar`（81MB，sha256 `67ce8f7d01461d92e6b4c33038673057c57ac657a68a17738a993a35286661b5`），给无代理的第二台 NAS 用。
+- 容器冒烟：歌单搜索 `kind=playlist` 返回 10 个真实歌单（范特西2 11 首）、展开 `kind=playlist_tracks` 返回曲目、audio API 用曲目 opaque id 返回 HTTP 206 `audio/mpeg` 真实 MP3 流。
+- 回滚：image 改回显式 `:v1.4.1` 重建。`v1.4.1` digest 未动；`latest` 已前移，生产 compose 请始终写显式版本。
 
 ## v1.4.1 — 2026-11-29
 
