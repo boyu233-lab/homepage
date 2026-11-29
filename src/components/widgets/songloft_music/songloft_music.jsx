@@ -1,6 +1,7 @@
 import classNames from "classnames";
 import { useSyncExternalStore, useState } from "react";
 import {
+  FiArrowLeft,
   FiChevronLeft,
   FiChevronRight,
   FiMusic,
@@ -25,6 +26,7 @@ const VOLUME_KEY = "homepage.songloftVolume";
 const MUTED_KEY = "homepage.songloftMuted";
 const ENDPOINT_KEY = "homepage.songloftEndpoint";
 const MODE_KEY = "homepage.songloftMode";
+const VIEW_KEY = "homepage.songloftView";
 const EMPTY_RECENT = [];
 
 export function formatDuration(value) {
@@ -166,6 +168,46 @@ function saveMode(next) {
   modeListeners.forEach((callback) => callback());
 }
 
+// 「歌曲 / 歌单」视图：歌单=按专辑聚合的在线合集。存 localStorage，默认歌曲。
+const viewListeners = new Set();
+let cachedViewRaw;
+let cachedView = "song";
+
+function subscribeView(callback) {
+  viewListeners.add(callback);
+  return () => viewListeners.delete(callback);
+}
+
+function getViewSnapshot() {
+  try {
+    const raw = window.localStorage.getItem(VIEW_KEY);
+    if (raw === cachedViewRaw) return cachedView;
+    cachedViewRaw = raw;
+    cachedView = raw === "playlist" ? "playlist" : "song";
+  } catch {
+    cachedViewRaw = undefined;
+    cachedView = "song";
+  }
+  return cachedView;
+}
+
+function getViewServerSnapshot() {
+  return "song";
+}
+
+function saveView(next) {
+  const value = next === "playlist" ? "playlist" : "song";
+  if (cachedView === value && cachedViewRaw === value) return;
+  try {
+    window.localStorage.setItem(VIEW_KEY, value);
+    cachedViewRaw = value;
+  } catch {
+    cachedViewRaw = undefined;
+  }
+  cachedView = value;
+  viewListeners.forEach((callback) => callback());
+}
+
 function readAudioPrefs() {
   try {
     const raw = window.localStorage.getItem(VOLUME_KEY);
@@ -205,10 +247,15 @@ export default function SongloftMusic({ options }) {
   const [currentId, setCurrentId] = useState(null);
   const [stopped, setStopped] = useState(false);
   const [audioError, setAudioError] = useState(false);
+  // 歌单展开状态：{ playlistId, index, name }
+  const [openPlaylist, setOpenPlaylist] = useState(null);
   const recent = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
   const endpoint = useSyncExternalStore(subscribeEndpoint, getEndpointSnapshot, getEndpointServerSnapshot);
   const mode = useSyncExternalStore(subscribeMode, getModeSnapshot, getModeServerSnapshot);
+  const view = useSyncExternalStore(subscribeView, getViewSnapshot, getViewServerSnapshot);
 
+  // 歌单视图固定走在线音源（本地曲库没有按专辑聚合能力）。
+  const effectiveMode = view === "playlist" ? "online" : mode;
   const searchKey = query
     ? `${SEARCH_API}?${new URLSearchParams({
         index: String(index ?? 0),
@@ -216,15 +263,31 @@ export default function SongloftMusic({ options }) {
         limit: String(maxItems),
         refreshInterval: String(refreshMs),
         endpoint,
-        mode,
+        mode: effectiveMode,
+        kind: view === "playlist" ? "playlist" : "song",
       })}`
     : null;
   const search = useSWR(searchKey, { revalidateOnFocus: false, revalidateOnReconnect: false });
 
+  // 已展开歌单的曲目（单独 SWR），歌单模式下作为播放列表。
+  const tracksKey = openPlaylist
+    ? `${SEARCH_API}?${new URLSearchParams({
+        kind: "playlist_tracks",
+        playlistId: openPlaylist.playlistId,
+        trackIndex: String(openPlaylist.index),
+        endpoint,
+      })}`
+    : null;
+  const tracksSWR = useSWR(tracksKey, { revalidateOnFocus: false, revalidateOnReconnect: false });
+
   const songs = Array.isArray(search.data?.items) ? search.data.items : [];
   const visibleSongs = songs.slice(0, maxItems);
-  const currentIndex = visibleSongs.findIndex((item) => String(item.id) === String(currentId));
-  const current = !stopped && currentIndex >= 0 ? visibleSongs[currentIndex] : null;
+  // 实际可播放列表：歌单模式展开后用曲目，歌曲模式用搜索结果。
+  const playable = view === "playlist" && openPlaylist
+    ? (Array.isArray(tracksSWR.data?.items) ? tracksSWR.data.items : [])
+    : visibleSongs;
+  const currentIndex = playable.findIndex((item) => String(item.id) === String(currentId));
+  const current = !stopped && currentIndex >= 0 ? playable[currentIndex] : null;
 
   const resetPlayback = () => {
     setCurrentId(null);
@@ -240,6 +303,7 @@ export default function SongloftMusic({ options }) {
     if (!cleaned) return;
     setDraft(cleaned);
     setQuery(cleaned);
+    setOpenPlaylist(null);
     resetPlayback();
     saveRecent(cleaned);
   };
@@ -266,13 +330,37 @@ export default function SongloftMusic({ options }) {
   const switchMode = (next) => {
     if (next === mode) return;
     saveMode(next);
+    setOpenPlaylist(null);
+    resetPlayback();
+  };
+
+  // 切换歌曲/歌单视图：歌单只支持在线，切歌单时清掉展开状态。
+  const switchView = (next) => {
+    if (next === view) return;
+    saveView(next);
+    setOpenPlaylist(null);
+    resetPlayback();
+  };
+
+  // 点开歌单卡片：记住 playlistId+索引，SWR 拉取曲目后进入可播放列表。
+  const openSonglist = (entry, cardIndex) => {
+    setOpenPlaylist({
+      playlistId: search.data?.playlistId,
+      index: cardIndex,
+      name: entry.name,
+    });
+    resetPlayback();
+  };
+
+  const closeSonglist = () => {
+    setOpenPlaylist(null);
     resetPlayback();
   };
 
   const shift = (delta) => {
-    if (!visibleSongs.length || currentIndex < 0) return;
-    const next = (currentIndex + delta + visibleSongs.length) % visibleSongs.length;
-    playSong(visibleSongs[next].id);
+    if (!playable.length || currentIndex < 0) return;
+    const next = (currentIndex + delta + playable.length) % playable.length;
+    playSong(playable[next].id);
   };
 
   const refresh = () => {
@@ -281,14 +369,17 @@ export default function SongloftMusic({ options }) {
   };
 
   const endpointName = endpoint === "office" ? "公司 NAS" : "家里 NAS";
-  const modeName = mode === "online" ? "在线音源" : "本地曲库";
+  const modeName = effectiveMode === "online" ? "在线音源" : "本地曲库";
+  const viewName = view === "playlist" ? "歌单" : "歌曲";
   let emptyText = "";
-  if (!query) emptyText = `当前：${endpointName} · ${modeName}，输入歌名搜索`;
+  if (!query) emptyText = `当前：${endpointName} · ${viewName}，输入关键词搜索`;
   else if (search.data?.configured === false || search.data?.error) {
     emptyText = search.data.error || "Songloft 未配置";
   } else if (search.error) emptyText = "搜索暂不可用，稍后重试";
-  else if (search.isValidating && !visibleSongs.length) emptyText = `正在搜索${modeName}…`;
-  else if (!visibleSongs.length) emptyText = "没有找到相关歌曲，换个关键词试试";
+  else if (search.isValidating && !visibleSongs.length) emptyText = `正在搜索${viewName}…`;
+  else if (!visibleSongs.length) emptyText = view === "playlist"
+    ? "没有找到歌单，换个专辑名或歌手名试试"
+    : "没有找到相关歌曲，换个关键词试试";
 
   return (
     <Container options={options} additionalClassNames="information-widget-bilibili_music">
@@ -338,15 +429,44 @@ export default function SongloftMusic({ options }) {
               </button>
               <button
                 type="button"
-                onClick={() => switchMode("local")}
-                aria-pressed={mode === "local"}
-                title="本地曲库：已导入 Songloft 的歌曲"
+                onClick={() => {
+                  if (view === "playlist") switchView("song");
+                  switchMode("local");
+                }}
+                aria-pressed={effectiveMode === "local"}
+                title="本地曲库：已导入 Songloft 的歌曲（歌单视图仅支持在线音源）"
                 className={classNames(
                   "rounded-full px-2 py-0.5 text-[0.66rem] leading-none transition-colors",
-                  mode === "local" ? "bg-violet-600 text-white" : "text-violet-200/70 hover:text-white",
+                  effectiveMode === "local" ? "bg-violet-600 text-white" : "text-violet-200/70 hover:text-white",
                 )}
               >
                 本地
+              </button>
+            </div>
+            <div className="inline-flex items-center rounded-full border border-violet-400/30 bg-violet-500/10 p-0.5" role="group" aria-label="选择搜索视图">
+              <button
+                type="button"
+                onClick={() => switchView("song")}
+                aria-pressed={view === "song"}
+                title="按歌曲搜索"
+                className={classNames(
+                  "rounded-full px-2 py-0.5 text-[0.66rem] leading-none transition-colors",
+                  view === "song" ? "bg-violet-600 text-white" : "text-violet-200/70 hover:text-white",
+                )}
+              >
+                歌曲
+              </button>
+              <button
+                type="button"
+                onClick={() => switchView("playlist")}
+                aria-pressed={view === "playlist"}
+                title="按歌单搜索：按专辑聚合，点开连续播放"
+                className={classNames(
+                  "rounded-full px-2 py-0.5 text-[0.66rem] leading-none transition-colors",
+                  view === "playlist" ? "bg-violet-600 text-white" : "text-violet-200/70 hover:text-white",
+                )}
+              >
+                歌单
               </button>
             </div>
             {query && search.data?.updatedAt && (
@@ -370,11 +490,11 @@ export default function SongloftMusic({ options }) {
               type="search"
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
-              placeholder="搜索歌曲（在线音源 / 本地曲库）…"
-              aria-label="搜索歌曲"
+              placeholder={view === "playlist" ? "搜索歌单：输入专辑名 / 歌手名…" : "搜索歌曲（在线音源 / 本地曲库）…"}
+              aria-label={view === "playlist" ? "搜索歌单" : "搜索歌曲"}
               maxLength={MAX_QUERY_LENGTH}
             />
-            <button type="submit" className="bili-search-btn" aria-label="搜索歌曲" title="搜索">
+            <button type="submit" className="bili-search-btn" aria-label="搜索" title="搜索">
               <FiSearch className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
           </form>
@@ -393,7 +513,7 @@ export default function SongloftMusic({ options }) {
           {!query && (
             <div className="bili-suggest">
               <span>试试：</span>
-              {["周杰伦", "Lo-Fi", "纯音乐", "白噪音"].map((entry) => (
+              {(view === "playlist" ? ["范特西", "周杰伦", "叶惠美", "林俊杰"] : ["周杰伦", "Lo-Fi", "纯音乐", "白噪音"]).map((entry) => (
                 <button key={entry} type="button" onClick={() => runSearch(entry)} title={`搜索 ${entry}`}>
                   {entry}
                 </button>
@@ -454,7 +574,7 @@ export default function SongloftMusic({ options }) {
                   <FiChevronLeft className="w-4 h-4" aria-hidden="true" />
                 </button>
                 <span className="bili-item-meta">
-                  {currentIndex + 1} / {visibleSongs.length} · {current.artist}
+                  {currentIndex + 1} / {playable.length} · {current.artist}
                 </span>
                 <button type="button" onClick={() => shift(1)} aria-label="下一个" title="下一个">
                   <FiChevronRight className="w-4 h-4" aria-hidden="true" />
@@ -463,11 +583,68 @@ export default function SongloftMusic({ options }) {
             </div>
           )}
 
-          <ul className={classNames("bili-list", current && "bili-list-scrollable")}>
-            {emptyText && (
-              <li className={classNames("bili-empty", !query && "bili-empty-start")}>{emptyText}</li>
+          {/* 歌单视图：展开后显示曲目，未展开显示歌单卡片 */}
+          {view === "playlist" && openPlaylist && (
+            <div className="bili-playlist-bar">
+              <button
+                type="button"
+                className="bili-back"
+                onClick={closeSonglist}
+                aria-label="返回歌单列表"
+                title="返回歌单列表"
+              >
+                <FiArrowLeft className="w-3 h-3" aria-hidden="true" />
+                <span>歌单列表</span>
+              </button>
+              <span className="bili-now-title" title={openPlaylist.name}>{openPlaylist.name}</span>
+            </div>
+          )}
+
+          {view === "playlist" && openPlaylist && tracksSWR.data?.error && (
+            <div className="bili-audio-error">{tracksSWR.data.error}</div>
+          )}
+          {view === "playlist" && openPlaylist && tracksSWR.isValidating && !playable.length && (
+            <div className="bili-empty">正在读取歌单曲目…</div>
+          )}
+
+          <ul className={classNames("bili-list", (current || openPlaylist) && "bili-list-scrollable")}>
+            {emptyText && view === "song" && (
+              <li key="empty-song" className={classNames("bili-empty", !query && "bili-empty-start")}>{emptyText}</li>
             )}
-            {visibleSongs.map((item) => (
+            {emptyText && view === "playlist" && !openPlaylist && (
+              <li key="empty-playlist" className={classNames("bili-empty", !query && "bili-empty-start")}>{emptyText}</li>
+            )}
+
+            {/* 歌单卡片列表 */}
+            {view === "playlist" && !openPlaylist && visibleSongs.map((entry, cardIndex) => (
+              <li key={`${entry.name}-${cardIndex}`} className="bili-list-item">
+                <button
+                  type="button"
+                  className="bili-play-btn"
+                  onClick={() => openSonglist(entry, cardIndex)}
+                  aria-label={`打开歌单 ${entry.name}`}
+                  title={`${entry.name} · ${entry.artist} · ${entry.trackCount} 首`}
+                >
+                  <span className="bili-rank" aria-hidden="true">
+                    {entry.cover ? (
+                      <span
+                        className="w-6 h-6 rounded block bg-center bg-cover bg-no-repeat"
+                        style={{ backgroundImage: `url("${entry.cover.replace(/["\\]/g, "")}")` }}
+                      />
+                    ) : (
+                      <FiMusic className="w-4 h-4" aria-hidden="true" />
+                    )}
+                  </span>
+                  <span className="bili-item-title">{entry.name}</span>
+                  <span className="bili-item-meta">
+                    {entry.artist} · {entry.trackCount} 首
+                  </span>
+                </button>
+              </li>
+            ))}
+
+            {/* 歌曲列表 / 展开后的歌单曲目 */}
+            {(view === "song" || openPlaylist) && playable.map((item) => (
               <li
                 key={item.id}
                 className={classNames("bili-list-item", current && current.id === item.id && "bili-list-item-playing")}

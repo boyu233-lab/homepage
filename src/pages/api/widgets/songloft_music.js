@@ -10,7 +10,11 @@ import {
   songloftConfig,
   subsonicRequestUrl,
 } from "utils/songloft/subsonic";
-import { searchOnline } from "utils/songloft/online";
+import {
+  getStoredPlaylistTracks,
+  searchOnline,
+  searchPlaylistsOnline,
+} from "utils/songloft/online";
 
 const logger = createLogger("songloft_music");
 const WIDGET_TYPE = "songloft_music";
@@ -42,34 +46,45 @@ function normalizeMode(value) {
   return String(raw ?? "").trim().toLowerCase() === "online" ? "online" : "local";
 }
 
-async function loadSearch({ endpoint, query, limit, force, mode, platforms }) {
-  // 缓存按模式+端点隔离：在线/本地、家/公司、同一关键词互不污染。
-  const key = `${mode}\u0000${endpoint.key}\u0000${query}\u0000${limit}`;
+function normalizeKind(value) {
+  const raw = Array.isArray(value) ? value[0] : value;
+  const kind = String(raw ?? "").trim().toLowerCase();
+  return ["song", "playlist", "playlist_tracks"].includes(kind) ? kind : "song";
+}
+
+async function loadSearch({ endpoint, query, limit, force, mode, platforms, kind }) {
+  // 缓存按模式+端点+kind 隔离：在线/本地、家/公司、歌曲/歌单互不污染。
+  const key = `${mode}\u0000${kind}\u0000${endpoint.key}\u0000${query}\u0000${limit}`;
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < MIN_CACHE_INTERVAL_MS && !force) return hit.payload;
 
   try {
-    const payload =
-      mode === "online"
-        ? await searchOnline(endpoint, { query, limit, platforms })
-        : normalizeSearch(await fetchSearch(endpoint, { query, limit }), { query, limit });
+    let payload;
+    if (kind === "playlist") {
+      payload = await searchPlaylistsOnline(endpoint, { query, limit, platforms });
+    } else if (mode === "online") {
+      payload = await searchOnline(endpoint, { query, limit, platforms });
+    } else {
+      payload = normalizeSearch(await fetchSearch(endpoint, { query, limit }), { query, limit });
+    }
     cache.delete(key);
     cache.set(key, { at: Date.now(), payload });
     if (cache.size > MAX_CACHE_ENTRIES) cache.delete(cache.keys().next().value);
     return payload;
   } catch (error) {
-    logger.error("Songloft 搜索失败（%s，%s，%s）: %s", mode, endpoint.label, query, error?.message ?? String(error));
+    logger.error("Songloft 搜索失败（%s，%s，%s，%s）: %s", mode, kind, endpoint.label, query, error?.message ?? String(error));
     throw error;
   }
 }
 
 async function handler(req, res) {
-  const { index, q, limit, force, endpoint, mode, platforms } = req.query;
+  const { index, q, limit, force, endpoint, mode, platforms, kind, playlistId, trackIndex } = req.query;
   await getPrivateWidgetOptions(WIDGET_TYPE, index);
 
   const query = normalizeQuery(q);
   const itemLimit = normalizeLimit(limit);
   const searchMode = normalizeMode(mode);
+  const searchKind = normalizeKind(kind);
   const config = songloftConfig();
   const selected = selectEndpoint(config, endpoint);
 
@@ -79,7 +94,29 @@ async function handler(req, res) {
     label: selected.endpoint?.label ?? (selected.key === "office" ? "公司" : "家"),
     available: config.endpoints.map((item) => ({ key: item.key, label: item.label })),
     mode: searchMode,
+    kind: searchKind,
   };
+
+  // 展开歌单：按服务端签发的 playlistId + 索引取出曲目，防止前端伪造任意数据。
+  if (searchKind === "playlist_tracks") {
+    if (!config.ok || !selected.endpoint) {
+      return res.status(200).json({ source: "songloft-playlists", items: [], error: "Songloft 未配置" });
+    }
+    const tracks = getStoredPlaylistTracks(playlistId, trackIndex, selected.key);
+    if (!tracks) {
+      return res.status(200).json({ source: "songloft-playlists", items: [], error: "歌单已过期，请重新搜索" });
+    }
+    res.setHeader("Cache-Control", "private, no-store");
+    return res.status(200).json({
+      source: "songloft-playlists",
+      playlistId,
+      index: Number(trackIndex),
+      total: tracks.length,
+      items: tracks,
+      configured: true,
+      endpoint: endpointInfo,
+    });
+  }
 
   if (!query) {
     return res.status(200).json({
@@ -127,22 +164,25 @@ async function handler(req, res) {
       force: force === "1",
       mode: searchMode,
       platforms,
+      kind: searchKind,
     });
     res.setHeader("Cache-Control", "private, no-store");
     return res.status(200).json({ ...payload, configured: true, endpoint: endpointInfo });
   } catch (error) {
     logger.error("Songloft 搜索失败 (%s，%s，%s): %s", searchMode, selected.endpoint.label, query, error?.message ?? String(error));
     return res.status(200).json({
-      source: searchMode === "online" ? "songloft-online" : "songloft",
+      source: searchKind === "playlist" ? "songloft-playlists" : searchMode === "online" ? "songloft-online" : "songloft",
       query,
       total: 0,
       items: [],
       updatedAt: null,
       configured: true,
       endpoint: endpointInfo,
-      error: searchMode === "online"
-        ? `${selected.endpoint.label} 在线音源暂不可用，请检查 Songloft 洛雪插件是否已导入音源脚本且账号密码正确`
-        : `${selected.endpoint.label} Songloft 搜索暂不可用，请检查该 NAS 上的插件服务端模式与网络可达性`,
+      error: searchKind === "playlist"
+        ? `${selected.endpoint.label} 歌单搜索暂不可用，请检查洛雪插件是否已导入音源脚本`
+        : searchMode === "online"
+          ? `${selected.endpoint.label} 在线音源暂不可用，请检查 Songloft 洛雪插件是否已导入音源脚本且账号密码正确`
+          : `${selected.endpoint.label} Songloft 搜索暂不可用，请检查该 NAS 上的插件服务端模式与网络可达性`,
     });
   }
 }

@@ -1,15 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { getOptionsMock, loggerMock, searchOnlineMock } = vi.hoisted(() => ({
+const { getOptionsMock, loggerMock, searchOnlineMock, searchPlaylistsOnlineMock, getStoredPlaylistTracksMock } = vi.hoisted(() => ({
   getOptionsMock: vi.fn(async () => ({})),
   loggerMock: { error: vi.fn() },
   searchOnlineMock: vi.fn(),
+  searchPlaylistsOnlineMock: vi.fn(),
+  getStoredPlaylistTracksMock: vi.fn(),
 }));
 
 vi.mock("utils/auth", () => ({ withAuth: (handler) => handler }));
 vi.mock("utils/config/widget-helpers", () => ({ getPrivateWidgetOptions: getOptionsMock }));
 vi.mock("utils/logger", () => ({ default: () => loggerMock }));
-vi.mock("utils/songloft/online", () => ({ searchOnline: searchOnlineMock }));
+vi.mock("utils/songloft/online", () => ({
+  searchOnline: searchOnlineMock,
+  searchPlaylistsOnline: searchPlaylistsOnlineMock,
+  getStoredPlaylistTracks: getStoredPlaylistTracksMock,
+}));
 
 function makeRes() {
   return {
