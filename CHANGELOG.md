@@ -5,6 +5,27 @@
 
 ---
 
+## v1.4.1 — 2026-11-29
+
+**定位**：Songloft 音乐部件从「Subsonic 本地曲库」升级为**默认在线音源**——直接复用 Songloft 网页搜索框使用的洛雪插件（lxmusic），搜索即可命中网易云 / 酷狗 / 酷我 / QQ / 咪咕在线歌曲，**只在线播放、不下载**。保留「本地曲库」模式（原 Subsonic 方式）与「家 / 公司」双 NAS 切换，均为一键切换。
+
+### 变更
+
+| 项目 | 说明 |
+|---|---|
+| 在线音源搜索 | 新增 `utils/songloft/online.js`：用 `HOMEPAGE_SONGLOFT_USER/PASSWORD` 登录 Songloft 拿 JWT（服务端内存缓存），并发搜 5 平台，结果去重归一化 |
+| 在线播放代理 | `songloft_audio.js` 支持 24 位 opaque id：向洛雪插件换真实 CDN 直链后同源 Range/206 代理，按 CDN 补 Referer；拒绝前端传任意 URL（防 SSRF） |
+| 「在线 / 本地」开关 | 部件工具栏新增模式切换，默认「在线」、选择存 localStorage；本地模式仍走 Subsonic search3/stream |
+| 端点补 `rootPath` | `subsonic.js` 各端点记录反代子目录前缀，供在线 API 拼接；Subsonic 行为不变 |
+| 凭据语义 | `HOMEPAGE_SONGLOFT_USER/PASSWORD` 同时是 Songloft Web 登录账号（在线模式）与 Subsonic 账号（本地模式），必须为同一组 |
+
+### 验证
+
+- 定向测试 **42/42**（新增在线工具/搜索/音频代理 15 例）、ESLint **0**。
+- 真实 Songloft 联调：登录 → 在线搜索出 5 首真实歌曲 → 解析播放直链，全链路通过。
+
+> 镜像发布坐标与 digest 核验结果在推送后回填。
+
 ## v1.4.0 — 2026-11-28
 
 **定位**：Songloft 双 NAS 音源接入（家 / 公司手动切换）。homepage 仍单实例部署在家里 NAS（公司通过公网访问它），新增可选音乐部件 `songloft_music`，通过 Songloft 官方 Subsonic 插件做只读曲库搜索 + 同源音频代理。YouTube / 洛雪 / Freemusic 由 Songloft 侧插件导入曲库，homepage 不跑 yt-dlp、不直连第三方站、不持有凭据。**默认零行为变更**：`widgets.yaml` 里该段默认注释，不配 env 时首页与 v1.3.0 完全一致。
