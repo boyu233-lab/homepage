@@ -24,7 +24,13 @@
 - 定向测试 **42/42**（新增在线工具/搜索/音频代理 15 例）、ESLint **0**。
 - 真实 Songloft 联调：登录 → 在线搜索出 5 首真实歌曲 → 解析播放直链，全链路通过。
 
-> 镜像发布坐标与 digest 核验结果在推送后回填。
+### 发布坐标（2026-11-29）
+
+- 镜像 `boyu233/homepage-bookmark-manager`：**`:v1.4.1` = `:sha-713ead1` = `:latest`**，Registry API 核验三者 digest 全部 `sha256:2e0390b19bdfdbee08ca1467aec731d64c2fbb7db4bb508ab5ad06b3efa77b76`（linux/amd64）。
+- git：tag `v1.4.1` → 定版 `713ead1`（功能 `e5abf0a`）；分支 `feat/songloft-audio` 与 tag 均已推 GitHub。
+- 离线 tar：`homepage-image-v1.4.1.tar`（81MB，sha256 `6ea90307b5bc49b173cb02248ee1fcc65d868448412b7dded9a28d86de783f14`），给无代理的第二台 NAS 用。
+- 容器冒烟 **5/5** + 真实端到端在线搜索播放（容器内登录→搜到真实歌曲→206 出音频流）通过。
+- 回滚：image 改回显式 `:v1.4.0` 重建。`v1.4.0` digest 未动；`latest` 已前移，生产 compose 请始终写显式版本。
 
 ## v1.4.0 — 2026-11-28
 
